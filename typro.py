@@ -16,42 +16,10 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QSplitter, QMenuBar, QFileDialog,
     QMessageBox, QStatusBar, QToolBar
 )
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl
 from PySide6.QtGui import QAction, QFont, QKeySequence, QTextCharFormat, QColor
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from common import MarkdownProcessor, FileManager
-
-try:
-    import markdown
-    from markdown.extensions import codehilite, tables, fenced_code
-    MARKDOWN_AVAILABLE = True
-except ImportError:
-    MARKDOWN_AVAILABLE = False
-    print("Warning: python-markdown not installed. Install with: pip install markdown")
-
-
-class MarkdownHighlighter:
-    """
-    Handles syntax highlighting for markdown text.
-    Single responsibility: Only deals with text formatting.
-    """
-
-    def __init__(self, text_editor: QPlainTextEdit):
-        self.text_editor = text_editor
-        self.setup_formats()
-
-    def setup_formats(self):
-        """Define text formats for different markdown elements."""
-        # Keep it simple - basic highlighting only
-        self.header_format = QTextCharFormat()
-        self.header_format.setForeground(QColor("#2E86AB"))
-        self.header_format.setFontWeight(QFont.Weight.Bold)
-
-        self.bold_format = QTextCharFormat()
-        self.bold_format.setFontWeight(QFont.Weight.Bold)
-
-        self.italic_format = QTextCharFormat()
-        self.italic_format.setFontItalic(True)
+from common import MarkdownProcessor, FileManager, MarkdownHighlighter
 
 
 class MarkdownEditor(QMainWindow):
@@ -66,6 +34,7 @@ class MarkdownEditor(QMainWindow):
         # Initialize components - each has a single responsibility
         self.file_manager = FileManager()
         self.markdown_processor = MarkdownProcessor()
+        self.current_theme = "light"
 
         # Set up the UI
         self.setup_ui()
@@ -73,10 +42,13 @@ class MarkdownEditor(QMainWindow):
         self.setup_status_bar()
         self.setup_connections()
 
+        # Initialize Syntax Highlighter
+        self.highlighter = MarkdownHighlighter(self.text_editor.document())
+
         # Auto-update timer for live preview
         self.update_timer = QTimer()
         self.update_timer.timeout.connect(self.update_preview)
-        self.update_timer.setSingleShot(True)  # Only fire once per trigger
+        self.update_timer.setSingleShot(True)
 
         # Initialize with welcome content
         self.load_welcome_content()
@@ -91,6 +63,7 @@ class MarkdownEditor(QMainWindow):
         self.setCentralWidget(central_widget)
 
         layout = QHBoxLayout(central_widget)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         # Create splitter for resizable panes
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -111,18 +84,41 @@ class MarkdownEditor(QMainWindow):
     def setup_text_editor(self):
         """Configure the text editor with appropriate settings."""
         # Use a monospace font for editing
-        font = QFont("Consolas", 11)  # Clear, readable font
+        font = QFont("Cascadia Code", 11)
         if not font.exactMatch():
-            font = QFont("Courier New", 11)  # Fallback
+            font = QFont("Consolas", 11)
+        if not font.exactMatch():
+            font = QFont("Courier New", 11)
         self.text_editor.setFont(font)
 
-        # Set tab width (4 spaces is a good standard)
         self.text_editor.setTabStopDistance(
             4 * self.text_editor.fontMetrics().horizontalAdvance(' '))
 
-        # Enable line wrapping
         self.text_editor.setLineWrapMode(
             QPlainTextEdit.LineWrapMode.WidgetWidth)
+        
+        # Styling the editor
+        self._apply_editor_theme()
+
+    def _apply_editor_theme(self):
+        if self.current_theme == "dark":
+            self.text_editor.setStyleSheet("""
+                QPlainTextEdit {
+                    background-color: #1e1e1e;
+                    color: #d4d4d4;
+                    border: none;
+                    padding: 20px;
+                }
+            """)
+        else:
+            self.text_editor.setStyleSheet("""
+                QPlainTextEdit {
+                    background-color: #ffffff;
+                    color: #333333;
+                    border: none;
+                    padding: 20px;
+                }
+            """)
 
     def setup_menu_bar(self):
         """Create the application menu bar with clear, descriptive actions."""
@@ -131,25 +127,21 @@ class MarkdownEditor(QMainWindow):
         # File menu
         file_menu = menubar.addMenu("&File")
 
-        # New file action
         new_action = QAction("&New", self)
         new_action.setShortcut(QKeySequence.StandardKey.New)
         new_action.triggered.connect(self.new_file)
         file_menu.addAction(new_action)
 
-        # Open file action
         open_action = QAction("&Open", self)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
         open_action.triggered.connect(self.open_file)
         file_menu.addAction(open_action)
 
-        # Save file action
         save_action = QAction("&Save", self)
         save_action.setShortcut(QKeySequence.StandardKey.Save)
         save_action.triggered.connect(self.save_file)
         file_menu.addAction(save_action)
 
-        # Save As action
         save_as_action = QAction("Save &As...", self)
         save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
         save_as_action.triggered.connect(self.save_file_as)
@@ -157,11 +149,31 @@ class MarkdownEditor(QMainWindow):
 
         file_menu.addSeparator()
 
-        # Exit action
+        # Export submenu
+        export_menu = file_menu.addMenu("&Export")
+        
+        export_pdf_action = QAction("Export to &PDF", self)
+        export_pdf_action.triggered.connect(self.export_pdf)
+        export_menu.addAction(export_pdf_action)
+
+        export_html_action = QAction("Export to &HTML", self)
+        export_html_action.triggered.connect(self.export_html)
+        export_menu.addAction(export_html_action)
+
+        file_menu.addSeparator()
+
         exit_action = QAction("E&xit", self)
         exit_action.setShortcut(QKeySequence.StandardKey.Quit)
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
+
+        # View menu
+        view_menu = menubar.addMenu("&View")
+        
+        self.dark_mode_action = QAction("&Dark Mode", self)
+        self.dark_mode_action.setCheckable(True)
+        self.dark_mode_action.triggered.connect(self.toggle_theme)
+        view_menu.addAction(self.dark_mode_action)
 
     def setup_status_bar(self):
         """Create a status bar to show file information."""
@@ -170,34 +182,37 @@ class MarkdownEditor(QMainWindow):
         self.update_status_bar()
 
     def setup_connections(self):
-        """Connect signals to slots - this is where the magic happens."""
-        # Update preview when text changes (with a small delay to avoid constant updates)
+        """Connect signals to slots."""
         self.text_editor.textChanged.connect(self.on_text_changed)
 
+    def toggle_theme(self):
+        self.current_theme = "dark" if self.dark_mode_action.isChecked() else "light"
+        self._apply_editor_theme()
+        self.update_preview()
+
     def on_text_changed(self):
-        """
-        Handle text changes in the editor.
-        Uses a timer to avoid updating preview on every keystroke.
-        """
         self.file_manager.is_modified = True
         self.update_status_bar()
-
-        # Restart the timer - this creates a small delay after typing stops
-        self.update_timer.start(300)  # 300ms delay
+        self.update_timer.start(300)
 
     def update_preview(self):
         """Update the HTML preview pane with current markdown content."""
         markdown_text = self.text_editor.toPlainText()
-        html_content = self.markdown_processor.convert_to_html(markdown_text)
-        self.preview_pane.setHtml(html_content)
+        html_content = self.markdown_processor.convert_to_html(markdown_text, theme=self.current_theme)
+        
+        # Set base URL if a file is open to allow relative image paths
+        base_url = QUrl("")
+        if self.file_manager.current_file_path:
+            base_url = QUrl.fromLocalFile(str(self.file_manager.current_file_path.parent) + os.sep)
+            
+        self.preview_pane.setHtml(html_content, baseUrl=base_url)
 
     def update_status_bar(self):
         """Update the status bar with current file information."""
         filename = self.file_manager.get_current_filename()
         if self.file_manager.is_modified:
-            filename += " *"  # Indicate unsaved changes
+            filename += " *"
 
-        # Show word count and file info
         text = self.text_editor.toPlainText()
         word_count = len(text.split()) if text.strip() else 0
 
@@ -210,6 +225,7 @@ class MarkdownEditor(QMainWindow):
             self.file_manager.current_file_path = None
             self.file_manager.is_modified = False
             self.update_status_bar()
+            self.update_preview()
 
     def open_file(self):
         """Open a file dialog and load the selected file."""
@@ -229,7 +245,7 @@ class MarkdownEditor(QMainWindow):
                 self.text_editor.setPlainText(content)
                 self.update_status_bar()
                 self.update_preview()
-            except FileNotFoundError as e:
+            except Exception as e:
                 QMessageBox.warning(self, "Error", str(e))
 
     def save_file(self):
@@ -259,6 +275,29 @@ class MarkdownEditor(QMainWindow):
             else:
                 QMessageBox.warning(self, "Error", "Could not save file")
 
+    def export_pdf(self):
+        """Export the current view to a PDF file."""
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "Export to PDF", "document.pdf", "PDF files (*.pdf)"
+        )
+        if file_path:
+            self.preview_pane.page().printToPdf(file_path)
+            self.status_bar.showMessage(f"Exported to {file_path}", 3000)
+
+    def export_html(self):
+        """Export the current view to an HTML file."""
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "Export to HTML", "document.html", "HTML files (*.html)"
+        )
+        if file_path:
+            markdown_text = self.text_editor.toPlainText()
+            html_content = self.markdown_processor.convert_to_html(markdown_text, theme="light")
+            try:
+                Path(file_path).write_text(html_content, encoding='utf-8')
+                self.status_bar.showMessage(f"Exported to {file_path}", 3000)
+            except Exception as e:
+                QMessageBox.warning(self, "Error", f"Could not export HTML: {e}")
+
     def check_unsaved_changes(self) -> bool:
         """
         Check if there are unsaved changes and ask user what to do.
@@ -282,7 +321,7 @@ class MarkdownEditor(QMainWindow):
         elif reply == QMessageBox.StandardButton.Discard:
             return True
         else:
-            return False  # User cancelled
+            return False
 
     def load_welcome_content(self):
         """Load some welcome content to demonstrate the editor."""
@@ -296,7 +335,8 @@ This is a **Typora-like** markdown editor built with Python and PySide6.
 - ✅ Split pane interface  
 - ✅ Syntax highlighting
 - ✅ File operations (New, Open, Save)
-- ✅ Clean, readable code following best practices
+- ✅ **Export to PDF & HTML**
+- ✅ **Dark Mode Support**
 
 ## How to Use
 
@@ -328,19 +368,14 @@ Happy writing! 🚀
 
 
 def main():
-    """
-    Main function to run the application.
-    Keeps it simple - just create and run.
-    """
+    """Main function to run the application."""
     app = QApplication(sys.argv)
     app.setApplicationName("Markdown Editor")
     app.setOrganizationName("PythonMarkdownEditor")
 
-    # Create and show the main window
     editor = MarkdownEditor()
     editor.show()
 
-    # Run the application
     sys.exit(app.exec())
 
 

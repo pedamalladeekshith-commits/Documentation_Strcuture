@@ -3,43 +3,15 @@ from tkinter import ttk, scrolledtext
 import os
 import re
 from PIL import Image, ImageTk
-import markdown
-from markdown.extensions import codehilite, tables, fenced_code
 from html.parser import HTMLParser
-
-
-class MarkdownProcessor:
-    """
-    Handles conversion of markdown text to HTML.
-    Single responsibility: Only deals with markdown processing.
-    """
-    
-    def __init__(self):
-        # Configure markdown with useful extensions
-        self.md = markdown.Markdown(extensions=[
-            'tables',
-            'fenced_code',
-            'codehilite'
-        ])
-    
-    def convert_to_html(self, markdown_text: str) -> str:
-        """
-        Convert markdown text to HTML.
-        """
-        try:
-            html_content = self.md.convert(markdown_text)
-            return html_content
-        except Exception as e:
-            print(f"Markdown conversion error: {e}")
-            return f"<p>Error converting markdown: {e}</p>"
-
+from common import MarkdownProcessor
 
 class TkinterHtmlParser(HTMLParser):
     def __init__(self, text_widget, base_path, image_references):
         super().__init__()
         self.text_widget = text_widget
         self.base_path = base_path
-        self.image_references = image_references # To keep image references alive
+        self.image_references = image_references
         self.tag_stack = []
         self.list_counter = {}
         self.current_list_type = None
@@ -128,34 +100,31 @@ class TkinterHtmlParser(HTMLParser):
 
 
 class Accordion(tk.Frame):
-    """Navigation sidebar with collapsible folder structure"""
-
-    
     def __init__(self, parent, directory, on_file_select_callback):
         super().__init__(parent, bg="#005495")
         self.directory = directory
         self.on_file_select_callback = on_file_select_callback
         self.ignore_list = ["app.py", "desktop.ini", "assets", "__pycache__", ".git"]
         self.selected_button = None
+        self.all_item_widgets = [] # List of (button, frame, path, name, is_file)
 
         self._build_ui_recursively(self, self.directory, 0)
 
     def _format_name(self, name, is_file=False):
-        """Format file/folder names by removing numbers and underscores"""
         if is_file:
             name, _ = os.path.splitext(name)
         name = re.sub(r'^\d+[_\-\.]*', '', name)
         name = name.replace('_', ' ').replace('-', ' ')
-        # Capitalize first letter of each word
         return name.title() if len(name.split()) > 1 else name.capitalize()
 
     def _create_hover_button(self, parent, text, command, indent, is_file=False):
-        """Create a button with modern hover effects"""
         btn_frame = tk.Frame(parent, bg="#005495")
+        
+        display_text = ("📄 " if is_file else "") + text
 
         btn = tk.Button(
             btn_frame,
-            text=text,
+            text=display_text,
             command=command,
             bg="#005495",
             fg="#e0e0e0",
@@ -165,14 +134,13 @@ class Accordion(tk.Frame):
             anchor='w',
             padx=10 + (indent * 20),
             pady=8,
-            font=('Segoe UI', 12, 'bold'),
+            font=('Segoe UI', 11, 'bold'),
             cursor="hand2",
             borderwidth=0
         )
         btn.pack(fill='x')
         
-        # Hover effects
-        btn.bind('<Enter>', lambda e: btn.config(bg="#005495", fg="#ffffff"))
+        btn.bind('<Enter>', lambda e: btn.config(bg="#004070", fg="#ffffff"))
         btn.bind('<Leave>', lambda e: btn.config(
             bg="#4a90e2" if btn == self.selected_button else "#005495",
             fg="#ffffff" if btn == self.selected_button else "#e0e0e0"
@@ -180,15 +148,21 @@ class Accordion(tk.Frame):
         
         return btn, btn_frame
 
+    def filter_items(self, search_text):
+        search_text = search_text.lower()
+        for btn, frame, path, name, is_file in self.all_item_widgets:
+            if search_text in name.lower():
+                frame.pack(fill='x', pady=1)
+            else:
+                frame.pack_forget()
+
     def _select_button(self, button):
-        """Highlight the currently selected file button"""
         if self.selected_button:
             self.selected_button.config(bg="#005495", fg="#ffffff")
         self.selected_button = button
         button.config(bg="#4a90e2", fg="#ffffff")
 
     def _toggle_pane(self, frame, button, header_frame):
-        """Toggle folder expansion/collapse"""
         is_visible = frame.winfo_ismapped()
         if is_visible:
             frame.pack_forget()
@@ -198,7 +172,6 @@ class Accordion(tk.Frame):
             button.config(text=button.cget("text").replace("▶", "▼"))
 
     def _build_ui_recursively(self, parent_widget, path, indent_level):
-        """Recursively build the navigation tree structure"""
         try:
             items = sorted(os.listdir(path))
         except PermissionError:
@@ -208,7 +181,6 @@ class Accordion(tk.Frame):
             if item_name in self.ignore_list or item_name.startswith('.'):
                 continue
 
-            # Hide the .md file that has the same name as the folder
             folder_name = os.path.basename(path)
             if os.path.isfile(os.path.join(path, item_name)):
                 file_name_without_ext, ext = os.path.splitext(item_name)
@@ -225,71 +197,62 @@ class Accordion(tk.Frame):
                 except PermissionError:
                     continue
                 
-                # Rule: If folder has only one file, make it a direct button
                 if len(contents) == 1 and os.path.isfile(os.path.join(item_path, contents[0])):
                     file_path = os.path.join(item_path, contents[0])
                     btn, btn_frame = self._create_hover_button(
                         parent_widget,
                         display_name,
-                        lambda p=file_path, b=None: self._on_file_click(p, b),
+                        None,
                         indent_level,
                         is_file=True
                     )
-                    btn_frame.pack(fill='x', pady=1)
                     btn.config(command=lambda p=file_path, b=btn: self._on_file_click(p, b))
+                    btn_frame.pack(fill='x', pady=1)
+                    self.all_item_widgets.append((btn, btn_frame, file_path, display_name, True))
                 else:
-                    # Create collapsible folder
                     header_text = f"▶ {display_name}"
-                    
                     header_btn, header_frame = self._create_hover_button(
                         parent_widget,
                         header_text,
-                        lambda: None,
+                        None,
                         indent_level,
                         is_file=False
                     )
                     header_frame.pack(fill='x', pady=1)
 
                     content_frame = tk.Frame(parent_widget, bg="#005495")
-                    
                     header_btn.config(
                         command=lambda f=content_frame, b=header_btn, hf=header_frame, p=item_path: self._on_folder_click(f, b, hf, p)
                     )
                     
-                    # Recurse to build folder contents
+                    self.all_item_widgets.append((header_btn, header_frame, item_path, display_name, False))
                     self._build_ui_recursively(content_frame, item_path, indent_level + 1)
             elif item_name.endswith('.md'):
-                # It's a file
                 btn, btn_frame = self._create_hover_button(
                     parent_widget,
                     display_name,
-                    lambda p=item_path, b=None: self._on_file_click(p, b),
+                    None,
                     indent_level,
                     is_file=True
                 )
-                btn_frame.pack(fill='x', pady=1)
                 btn.config(command=lambda p=item_path, b=btn: self._on_file_click(p, b))
+                btn_frame.pack(fill='x', pady=1)
+                self.all_item_widgets.append((btn, btn_frame, item_path, display_name, True))
 
     def _on_file_click(self, path, button):
-        """Handle file selection and button highlighting"""
         if button:
             self._select_button(button)
         self.on_file_select_callback(path)
 
     def _on_folder_click(self, frame, button, header_frame, path):
-        """Handle folder click: toggle pane and render matching .md file."""
         self._toggle_pane(frame, button, header_frame)
-
         folder_name = os.path.basename(path)
         matching_md_file = os.path.join(path, f"{folder_name}.md")
-        
         if os.path.exists(matching_md_file):
             self.on_file_select_callback(matching_md_file)
 
 
 class PDFViewer(tk.Frame):
-    """Main application frame with sidebar navigation and content viewer"""
-    
     def __init__(self, parent, directory):
         super().__init__(parent, bg="#005495")
         self.directory = directory
@@ -302,23 +265,16 @@ class PDFViewer(tk.Frame):
         self.select_initial_file()
 
     def _setup_ui(self):
-        """Initialize and configure all UI components"""
-        # Main split pane
         self.paned_window = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         self.paned_window.pack(fill=tk.BOTH, expand=True)
 
-        # Left sidebar
         self._setup_sidebar()
-        
-        # Right content area
         self._setup_content_area()
 
     def _setup_sidebar(self):
-        """Create the navigation sidebar"""
-        self.sidebar_frame = tk.Frame(self.paned_window, width=280, bg="#005495")
+        self.sidebar_frame = tk.Frame(self.paned_window, width=300, bg="#005495")
         self.paned_window.add(self.sidebar_frame, weight=0)
 
-        # Sidebar header
         sidebar_header = tk.Frame(self.sidebar_frame, bg="#005495", height=60)
         sidebar_header.pack(fill='x', side='top')
         sidebar_header.pack_propagate(False)
@@ -335,7 +291,22 @@ class PDFViewer(tk.Frame):
         )
         header_label.pack(fill='both', expand=True)
 
-        # Scrollable navigation area
+        # Search Bar
+        search_frame = tk.Frame(self.sidebar_frame, bg="#005495", padx=10, pady=10)
+        search_frame.pack(fill='x')
+        
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *args: self.accordion.filter_items(self.search_var.get()))
+        
+        search_entry = tk.Entry(
+            search_frame, 
+            textvariable=self.search_var,
+            font=('Segoe UI', 10),
+            relief=tk.FLAT
+        )
+        search_entry.pack(fill='x', ipady=5)
+        search_entry.insert(0, "") # Just to initialize
+
         sidebar_canvas = tk.Canvas(self.sidebar_frame, bg="#005495", highlightthickness=0)
         sidebar_scroll = ttk.Scrollbar(self.sidebar_frame, orient="vertical", command=sidebar_canvas.yview)
         sidebar_canvas.configure(yscrollcommand=sidebar_scroll.set)
@@ -354,18 +325,16 @@ class PDFViewer(tk.Frame):
         sidebar_scroll.pack(side="right", fill="y")
 
     def _setup_content_area(self):
-        """Create the main content display area"""
         self.main_content = tk.Frame(self.paned_window, bg="#009fe3")
         self.paned_window.add(self.main_content, weight=1)
 
-        # Content header with title
         self.content_header = tk.Frame(self.main_content, bg="#009fe3", height=60)
         self.content_header.pack(fill='x', side='top')
         self.content_header.pack_propagate(False)
         
         self.title_label = tk.Label(
             self.content_header,
-            text="Welcome to Documentation Viewer",
+            text="Welcome",
             bg="#f8f9fa",
             fg="#005495",
             font=('Segoe UI', 16, 'bold'),
@@ -375,12 +344,9 @@ class PDFViewer(tk.Frame):
         )
         self.title_label.pack(fill='both', expand=True)
 
-        # Content display container
         self.content_container = tk.Frame(self.main_content, bg="#ffffff")
         self.content_container.pack(fill=tk.BOTH, expand=True)
 
-
-        # Text widget for markdown/text files
         self.text_widget = scrolledtext.ScrolledText(
             self.content_container,
             wrap=tk.WORD,
@@ -393,7 +359,7 @@ class PDFViewer(tk.Frame):
             highlightthickness=0
         )
         
-        # Configure text styling tags
+        # Tags
         self.text_widget.tag_config('h1', font=('Segoe UI', 24, 'bold'), foreground="#2c3e50", spacing3=10)
         self.text_widget.tag_config('h2', font=('Segoe UI', 20, 'bold'), foreground="#34495e", spacing3=8)
         self.text_widget.tag_config('h3', font=('Segoe UI', 16, 'bold'), foreground="#34495e", spacing3=6)
@@ -407,81 +373,45 @@ class PDFViewer(tk.Frame):
         self.text_widget.tag_config('li', lmargin1=40, lmargin2=40)
 
     def _setup_bindings(self):
-        """Setup keyboard and mouse event handlers"""
         self.bind_all("<MouseWheel>", self._on_mousewheel)
-        self.bind_all("<KeyPress>", self._on_key_press)
-
-    def _on_key_press(self, event):
-        """Handle arrow key navigation"""
-        scroll_amount = 0
-        if event.keysym == 'Down':
-            scroll_amount = 1
-        elif event.keysym == 'Up':
-            scroll_amount = -1
-        else:
-            return
-
-        if self.text_widget.winfo_ismapped():
-            self.text_widget.yview_scroll(scroll_amount, "units")
 
     def _on_mousewheel(self, event):
-        """Handle mouse wheel scrolling"""
         x, y = self.winfo_pointerxy()
         widget = self.winfo_containing(x, y)
-        
-        if widget is None:
-            return
-
+        if widget is None: return
         scroll_amount = int(-1 * (event.delta / 120))
-        
-        # Only scroll content area, not sidebar
         if self.text_widget.winfo_ismapped() and not self.sidebar_frame.winfo_containing(x, y):
             self.text_widget.yview_scroll(scroll_amount, "units")
 
-
     def select_initial_file(self):
-        """Automatically open the first available documentation file"""
         possible_files = ["gemini.md", "README.md", "readme.md", "index.md"]
-        
         for filename in possible_files:
             initial_file_path = os.path.join(self.directory, filename)
             if os.path.exists(initial_file_path):
                 self.on_file_select(initial_file_path)
                 return
-        
-        # If no initial file found, look for first .md file
         try:
             for item in os.listdir(self.directory):
-                if item.endswith('.md') and item not in self.accordion.ignore_list:
+                if item.endswith('.md'):
                     self.on_file_select(os.path.join(self.directory, item))
                     return
-        except:
-            pass
+        except: pass
 
     def on_file_select(self, item_path):
-        """Handle file selection from navigation"""
         if item_path and os.path.isfile(item_path):
             self.current_file = item_path
             filename = os.path.basename(item_path)
             display_name = self.accordion._format_name(filename, is_file=True)
             self.title_label.config(text=display_name)
-            
             self.display_text(item_path)
-        else:
-            self.clear_content_area()
 
     def display_text(self, file_path):
-        """Display text/markdown file with basic formatting and images"""
-        self.clear_content_area()
         self.text_widget.pack(fill=tk.BOTH, expand=True)
-        
         try:
             with open(file_path, 'r', encoding='utf-8') as file:
                 markdown_content = file.read()
-            
-            html_content = self.markdown_processor.convert_to_html(markdown_content)
+            html_content = self.markdown_processor.convert_to_html_body(markdown_content)
             self._render_html_to_text_widget(html_content, file_path)
-            
         except Exception as e:
             self.text_widget.config(state=tk.NORMAL)
             self.text_widget.delete('1.0', tk.END)
@@ -489,49 +419,23 @@ class PDFViewer(tk.Frame):
             self.text_widget.config(state=tk.DISABLED)
 
     def _render_html_to_text_widget(self, html_content, base_path):
-        """Parses HTML content and renders it into the scrolledtext widget."""
         self.text_widget.config(state=tk.NORMAL)
         self.text_widget.delete('1.0', tk.END)
         self.image_references = []
-
         parser = TkinterHtmlParser(self.text_widget, os.path.dirname(base_path), self.image_references)
         parser.feed(html_content)
-        
         self.text_widget.config(state=tk.DISABLED)
 
 
-
-    def clear_content_area(self):
-        """Clear and reset content display widgets"""
-        self.text_widget.pack_forget()
-        self.image_references = []
-
-
 def main():
-    """Initialize and run the application"""
     root = tk.Tk()
     root.title("Documentation Viewer")
     root.geometry("1400x900")
-    root.minsize(1000, 600)
-
-    # Configure modern styling
-    style = ttk.Style()
-    try:
-        style.theme_use('clam')
-    except tk.TclError:
-        pass
-
-    style.configure("TButton", padding=5, relief="flat", font=('Segoe UI', 10))
-    style.configure("TPanedwindow", background="#005495")
-
-    # Start from the "documentation structure" directory
-    start_directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "documentation structure")
     
+    start_directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "documentation structure")
     app = PDFViewer(root, directory=start_directory)
     app.pack(fill=tk.BOTH, expand=True)
-
     root.mainloop()
-
 
 if __name__ == "__main__":
     main()

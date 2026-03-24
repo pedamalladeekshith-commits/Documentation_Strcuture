@@ -7,16 +7,16 @@ import re
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QTextEdit, QPlainTextEdit, QSplitter, QMenuBar, QFileDialog,
-    QMessageBox, QStatusBar, QToolBar, QPushButton, QFrame, QLabel, QScrollArea
+    QMessageBox, QStatusBar, QToolBar, QPushButton, QFrame, QLabel, QScrollArea,
+    QLineEdit, QStyle
 )
-from PySide6.QtCore import Qt, QTimer, Signal, QUrl
-from PySide6.QtGui import QAction, QFont, QKeySequence, QTextCharFormat, QColor
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QSize
+from PySide6.QtGui import QAction, QFont, QKeySequence, QTextCharFormat, QColor, QIcon
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from common import MarkdownProcessor, FileManager
 
 try:
     import markdown
-    from markdown.extensions import codehilite, tables, fenced_code
     MARKDOWN_AVAILABLE = True
 except ImportError:
     MARKDOWN_AVAILABLE = False
@@ -33,6 +33,7 @@ class Accordion(QScrollArea):
         self.ignore_list = ["app.py", "desktop.ini", "assets", "__pycache__",
                             ".git", "document.py", "typro.py", "document_pyside.py"]
         self.selected_button = None
+        self.all_item_widgets = [] # List of (button, item_path, display_name, is_file, parent_frame)
 
         self.setWidgetResizable(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -60,6 +61,15 @@ class Accordion(QScrollArea):
 
     def _create_hover_button(self, parent_layout, text, command, indent, is_file=False):
         btn = QPushButton(text)
+        
+        # Set icon
+        if is_file:
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        else:
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        btn.setIcon(icon)
+        btn.setIconSize(QSize(16, 16))
+        
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setStyleSheet(f"""
             QPushButton {{
@@ -69,11 +79,11 @@ class Accordion(QScrollArea):
                 color: #e0e0e0;
                 border: none;
                 font-family: 'Segoe UI';
-                font-size: 12pt;
+                font-size: 11pt;
                 font-weight: bold;
             }}
             QPushButton:hover {{
-                background-color: #005495;
+                background-color: #004070;
                 color: #ffffff;
             }}
             QPushButton:checked {{
@@ -82,15 +92,28 @@ class Accordion(QScrollArea):
             }}
         """)
         btn.setCheckable(True)
-        btn.clicked.connect(command if command else lambda checked: None)
+        if command:
+            btn.clicked.connect(command)
         parent_layout.addWidget(btn)
         return btn
+
+    def filter_items(self, search_text):
+        search_text = search_text.lower()
+        for btn, path, name, is_file, frame in self.all_item_widgets:
+            match = search_text in name.lower() or search_text in path.lower()
+            btn.setVisible(match)
+            if frame:
+                # For folders, if searching, show the frame if any child matches
+                # But here we just hide the button itself for simplicity.
+                # A more complex filter would show hierarchy.
+                pass
 
     def _select_button(self, button):
         if self.selected_button and self.selected_button != button:
             self.selected_button.setChecked(False)
         self.selected_button = button
-        self.selected_button.setChecked(True)
+        if self.selected_button:
+            self.selected_button.setChecked(True)
 
     def _toggle_pane(self, content_frame, button):
         content_frame.setVisible(not content_frame.isVisible())
@@ -131,17 +154,18 @@ class Accordion(QScrollArea):
                     btn = self._create_hover_button(
                         parent_layout,
                         display_name,
-                        lambda checked, p=file_path: self._on_file_click(
-                            p, btn),
+                        None, # set later
                         indent_level,
                         is_file=True
                     )
+                    btn.clicked.connect(lambda checked, p=file_path, b=btn: self._on_file_click(p, b))
+                    self.all_item_widgets.append((btn, file_path, display_name, True, None))
                 else:
                     header_text = f"▶ {display_name}"
                     header_btn = self._create_hover_button(
                         parent_layout,
                         header_text,
-                        None,  # Command will be set later
+                        None,
                         indent_level,
                         is_file=False
                     )
@@ -152,11 +176,13 @@ class Accordion(QScrollArea):
                     content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
                     content_layout.setContentsMargins(0, 0, 0, 0)
                     content_layout.setSpacing(1)
-                    content_frame.setVisible(False)  # Start collapsed
+                    content_frame.setVisible(False)
                     parent_layout.addWidget(content_frame)
 
                     header_btn.clicked.connect(
                         lambda checked, cf=content_frame, hb=header_btn, p=item_path: self._on_folder_click(cf, hb, p))
+                    
+                    self.all_item_widgets.append((header_btn, item_path, display_name, False, content_frame))
 
                     self._build_ui_recursively(
                         content_layout, item_path, indent_level + 1)
@@ -164,10 +190,12 @@ class Accordion(QScrollArea):
                 btn = self._create_hover_button(
                     parent_layout,
                     display_name,
-                    lambda checked, p=item_path: self._on_file_click(p, btn),
+                    None,
                     indent_level,
                     is_file=True
                 )
+                btn.clicked.connect(lambda checked, p=item_path, b=btn: self._on_file_click(p, b))
+                self.all_item_widgets.append((btn, item_path, display_name, True, None))
 
     def _on_file_click(self, path, button):
         self._select_button(button)
@@ -190,17 +218,17 @@ class DocumentationViewer(QMainWindow):
         super().__init__()
         self.directory = directory
         self.current_file = None
+        self.current_theme = "light"
         self.markdown_processor = MarkdownProcessor()
-        self.file_manager = FileManager()  # Reusing FileManager from typro.py
+        self.file_manager = FileManager()
 
         self._setup_ui()
-        self._setup_menu_bar()
         self._setup_status_bar()
         self._setup_connections()
         self.select_initial_file()
 
     def _setup_ui(self):
-        self.setWindowTitle("Documentation Viewer (PySide6)")
+        self.setWindowTitle("Documentation Viewer")
         self.setGeometry(100, 100, 1400, 900)
 
         central_widget = QWidget()
@@ -214,7 +242,7 @@ class DocumentationViewer(QMainWindow):
 
         # Left sidebar
         self.sidebar_frame = QFrame()
-        self.sidebar_frame.setFixedWidth(280)
+        self.sidebar_frame.setFixedWidth(300)
         self.sidebar_frame.setStyleSheet("background-color: #005495;")
         sidebar_layout = QVBoxLayout(self.sidebar_frame)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
@@ -234,6 +262,21 @@ class DocumentationViewer(QMainWindow):
         sidebar_header.setFixedHeight(60)
         sidebar_layout.addWidget(sidebar_header)
 
+        # Search Bar
+        self.search_bar = QLineEdit()
+        self.search_bar.setPlaceholderText("🔍 Search documentation...")
+        self.search_bar.setStyleSheet("""
+            QLineEdit {
+                background-color: #ffffff;
+                border: none;
+                padding: 8px 15px;
+                margin: 10px;
+                border-radius: 4px;
+                font-size: 10pt;
+            }
+        """)
+        sidebar_layout.addWidget(self.search_bar)
+
         self.accordion = Accordion(
             parent=self, directory=self.directory, on_file_select_callback=self.on_file_select)
         sidebar_layout.addWidget(self.accordion)
@@ -247,13 +290,12 @@ class DocumentationViewer(QMainWindow):
         content_layout.setSpacing(0)
 
         self.content_header = QFrame()
-        self.content_header.setStyleSheet("background-color: #f8f9fa;")
+        self.content_header.setStyleSheet("background-color: #f8f9fa; border-bottom: 1px solid #e0e0e0;")
         self.content_header.setFixedHeight(60)
-        content_header_layout = QVBoxLayout(self.content_header)
-        content_header_layout.setContentsMargins(30, 0, 0, 0)
-        content_header_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        content_header_layout = QHBoxLayout(self.content_header)
+        content_header_layout.setContentsMargins(30, 0, 20, 0)
 
-        self.title_label = QLabel("Welcome to Documentation Viewer")
+        self.title_label = QLabel("Welcome")
         self.title_label.setStyleSheet("""
             QLabel {
                 color: #005495;
@@ -263,19 +305,35 @@ class DocumentationViewer(QMainWindow):
             }
         """)
         content_header_layout.addWidget(self.title_label)
+        
+        content_header_layout.addStretch()
+
+        # Theme Toggle Button
+        self.theme_btn = QPushButton("🌙 Dark Mode")
+        self.theme_btn.setCheckable(True)
+        self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #e0e0e0;
+                border-radius: 15px;
+                padding: 5px 15px;
+                font-weight: bold;
+            }
+            QPushButton:checked {
+                background-color: #333333;
+                color: #ffffff;
+            }
+        """)
+        self.theme_btn.clicked.connect(self.toggle_theme)
+        content_header_layout.addWidget(self.theme_btn)
+
         content_layout.addWidget(self.content_header)
 
         self.preview_pane = QWebEngineView()
-        self.preview_pane.setContentsMargins(
-            40, 30, 40, 30)  # Simulate padding
         content_layout.addWidget(self.preview_pane)
         self.splitter.addWidget(self.content_frame)
 
-        # Initial sizes for sidebar and content
-        self.splitter.setSizes([280, 1120])
-
-    def _setup_menu_bar(self):
-        pass
+        self.splitter.setSizes([300, 1100])
 
     def _setup_status_bar(self):
         self.status_bar = QStatusBar()
@@ -284,6 +342,24 @@ class DocumentationViewer(QMainWindow):
 
     def _setup_connections(self):
         self.accordion.file_selected.connect(self.on_file_select)
+        self.search_bar.textChanged.connect(self.accordion.filter_items)
+
+    def toggle_theme(self):
+        if self.theme_btn.isChecked():
+            self.current_theme = "dark"
+            self.theme_btn.setText("☀️ Light Mode")
+            self.content_frame.setStyleSheet("background-color: #1e1e1e;")
+            self.content_header.setStyleSheet("background-color: #2d2d2d; border-bottom: 1px solid #444;")
+            self.title_label.setStyleSheet("color: #4a90e2; font-family: 'Segoe UI'; font-size: 16pt; font-weight: bold;")
+        else:
+            self.current_theme = "light"
+            self.theme_btn.setText("🌙 Dark Mode")
+            self.content_frame.setStyleSheet("background-color: #ffffff;")
+            self.content_header.setStyleSheet("background-color: #f8f9fa; border-bottom: 1px solid #e0e0e0;")
+            self.title_label.setStyleSheet("color: #005495; font-family: 'Segoe UI'; font-size: 16pt; font-weight: bold;")
+        
+        if self.current_file:
+            self.on_file_select(self.current_file)
 
     def select_initial_file(self):
         possible_files = ["gemini.md", "README.md", "readme.md", "index.md"]
@@ -293,7 +369,6 @@ class DocumentationViewer(QMainWindow):
                 self.on_file_select(initial_file_path)
                 return
 
-        # If no initial file found, look for first .md file
         try:
             for root, _, files in os.walk(self.directory):
                 for item in files:
@@ -312,35 +387,26 @@ class DocumentationViewer(QMainWindow):
 
             try:
                 content = self.file_manager.open_file(item_path)
-                html_content = self.markdown_processor.convert_to_html(content)
+                html_content = self.markdown_processor.convert_to_html(content, theme=self.current_theme)
                 base_url = QUrl.fromLocalFile(
                     os.path.dirname(item_path) + os.sep)
                 self.preview_pane.setHtml(html_content, baseUrl=base_url)
                 self.status_bar.showMessage(f"Loaded: {filename}")
-            except FileNotFoundError as e:
-                self.preview_pane.setHtml(f"<h1>Error</h1><p>{e}</p>")
-                self.status_bar.showMessage(f"Error loading {filename}")
             except Exception as e:
-                self.preview_pane.setHtml(
-                    f"<h1>Error</h1><p>An unexpected error occurred: {e}</p>")
+                self.preview_pane.setHtml(f"<h1>Error</h1><p>{e}</p>")
                 self.status_bar.showMessage(f"Error loading {filename}")
         else:
             self.title_label.setText("File Not Found")
-            self.preview_pane.setHtml(
-                "<h1>File Not Found</h1><p>The selected file could not be loaded.</p>")
-            self.status_bar.showMessage("File not found")
+            self.preview_pane.setHtml("<h1>File Not Found</h1>")
 
     def closeEvent(self, event):
-        # No unsaved changes to check in this viewer application
         event.accept()
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Documentation Viewer (PySide6)")
-    app.setOrganizationName("PythonDocumentationViewer")
-
-    # Start from the "documentation structure" directory
+    app.setApplicationName("Documentation Viewer")
+    
     start_directory = os.path.join(os.path.dirname(
         os.path.abspath(__file__)), "documentation structure")
 
